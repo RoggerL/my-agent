@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Minimal Hermes CLI tool.
+
+Usage:
+    mh "your message here"          # Single-shot mode
+    mh -m "your message"            # Same as above
+    mh --repl                       # Interactive REPL
+    mh --model qwen2.5:14b "msg"    # Override model for this run
+    mh --list-tools                 # Show available tools
+
+Env vars:
+    LLM_BASE_URL  (default: http://localhost:11434/v1)
+    LLM_MODEL     (default: qwen2.5:14b)
+    LLM_API_KEY   (default: ollama)
+"""
+import argparse
+import os
+import sys
+
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, PROJECT_ROOT)
+
+import tools.terminal  # noqa: F401
+import tools.file      # noqa: F401
+from core.agent import Agent
+from core.llm import LLMClient
+from core.tool_registry import registry
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Minimal Hermes - lightweight AI agent CLI",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+examples:
+  mh "list files in current dir"
+  mh --model llama3.2 "explain Python decorators"
+  mh --repl
+  mh --base-url http://remote:11434/v1 "remote query"
+        """.strip(),
+    )
+    parser.add_argument("message", nargs="?", help="Message to send to the agent")
+    parser.add_argument("-m", "--msg", dest="message_opt", help="Message (alternative to positional arg)")
+    parser.add_argument("--repl", action="store_true", help="Start interactive REPL")
+    parser.add_argument("--model", default=os.getenv("LLM_MODEL", "qwen2.5:14b"), help="Model name")
+    parser.add_argument("--base-url", default=os.getenv("LLM_BASE_URL", "http://localhost:11434/v1"), help="LLM API base URL")
+    parser.add_argument("--api-key", default=os.getenv("LLM_API_KEY", "ollama"), help="API key")
+    parser.add_argument("--list-tools", action="store_true", help="List available tools and exit")
+    parser.add_argument("--no-tools", action="store_true", help="Disable tools for this run")
+    parser.add_argument("-t", "--temperature", type=float, default=0.7, help="Sampling temperature")
+
+    args = parser.parse_args()
+
+    if args.list_tools:
+        print("Available tools:")
+        for name in registry.list_tools():
+            schema = registry._schemas.get(name, {})
+            func_info = schema.get("function", {})
+            desc = func_info.get("description", "")
+            print(f"  - {name}: {desc}")
+        return
+
+    msg = args.message or args.message_opt
+
+    if not msg and not args.repl:
+        parser.print_help()
+        sys.exit(1)
+
+    # Build agent with overrides
+    agent = Agent()
+    agent.llm = LLMClient(base_url=args.base_url, api_key=args.api_key, model=args.model)
+    agent.llm.temperature = args.temperature
+
+    if args.no_tools:
+        agent.registry = type("NullRegistry", (), {
+            "get_schemas": lambda self: [],
+            "list_tools": lambda self: [],
+            "execute": lambda self, name, args: "",
+        })()
+
+    if args.repl or not msg:
+        agent.repl()
+    else:
+        print(f">>> {msg}")
+        print()
+        try:
+            reply = agent.run(msg)
+            print(reply)
+        except Exception as e:
+            print(f"[Error] {type(e).__name__}: {e}", file=sys.stderr)
+            sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
